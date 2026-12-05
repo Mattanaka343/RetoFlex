@@ -1,0 +1,484 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage[scaled=.92]{helvet}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{caption}
+\usepackage{cite}
+\usepackage{array}
+\usepackage[hyphens]{url}
+\usepackage[top=0.75in,bottom=1in,left=0.625in,right=0.625in,columnsep=0.25in]{geometry}
+
+% ---- Emulación del estilo IEEEtran (la clase oficial no está instalada en el entorno) ----
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{2.2ex plus .5ex minus .2ex}{1.2ex plus .2ex}
+  {\centering\normalfont\footnotesize\scshape}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}{1.8ex plus .4ex minus .2ex}{.8ex plus .2ex}
+  {\normalfont\normalsize\itshape}}
+\renewcommand\thesection{\Roman{section}}
+\renewcommand\thesubsection{\Alph{subsection}}
+\renewcommand\@seccntformat[1]{\csname the#1\endcsname.\hskip .6em}
+\makeatother
+\renewcommand{\thetable}{\Roman{table}}
+\captionsetup[figure]{name={Fig.},labelsep=period,font=footnotesize,justification=centering}
+\captionsetup[table]{name={Tabla},labelsep=newline,font=footnotesize,textfont=sc,justification=centering}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0pt}
+\sloppy
+\hyphenpenalty=200
+\emergencystretch=1.5em
+\renewcommand{\refname}{Referencias}
+\pagestyle{plain}
+
+\begin{document}
+
+\twocolumn[
+\begin{@twocolumnfalse}
+\begin{center}
+{\rmfamily\fontsize{22}{26}\selectfont Clasificación automática y análisis exploratorio de tickets de mantenimiento correctivo en una planta\par}
+\vspace{1.2em}
+{\large Mateo Yáñez Tanaka\qquad Diego Barragán Castillo\qquad Fernando Ramos Valdez\par}
+{\small Tecnológico de Monterrey, México\par}
+{\small Repositorio: \url{https://github.com/Mattanaka343/RetoFlex.git}\par}
+\vspace{.3em}
+{\small\textit{Avance de reporte final --- borrador}\par}
+\end{center}
+\vspace{.8em}
+\begin{center}\begin{minipage}{\textwidth}
+\noindent\rmfamily\small\textbf{\textit{Resumen}---}Las fallas de máquinas de inyección, robots y equipos periféricos generan tickets de mantenimiento correctivo cuya clasificación (categoría de falla, subsistema y dispositivo) se captura manualmente y con frecuencia queda incompleta. Este avance presenta el planteamiento de dos problemas: (1) predecir el dispositivo afectado a partir de la descripción de cierre del trabajo y (2) identificar qué equipos, fallas y momentos concentran el tiempo de paro (\textit{downtime}) para priorizar el mantenimiento. Se describe el conjunto de datos (10,166 tickets de 92 equipos, enero de 2025 a agosto de 2026) y se resumen los hallazgos del análisis exploratorio: una distribución de \textit{downtime} fuertemente sesgada (el 9.9\,\% de los tickets aporta el 52.8\,\% del tiempo de paro), diferencias estadísticamente significativas entre equipos y razones de paro, y problemas de calidad de datos que limitan la clasificación. Para el Problema~1 se compararon cuatro combinaciones de representación del texto (TF-IDF y \textit{embeddings}) y clasificador (SVM y bosque aleatorio): la mejor, TF-IDF con bosque aleatorio, alcanza un F1 macro de 0.67 en prueba y de 0.69 en validación cruzada, con sobreajuste importante y diferencias pequeñas frente a las otras dos mejores. Para el Problema~2, ningún equipo cumple un modelo exponencial del tiempo entre fallas según las pruebas de Kolmogorov-Smirnov y Cramér-von Mises con \textit{bootstrap} paramétrico. En un segundo enfoque sobre las 285 clases (reducción a raíces, clasificación jerárquica y SMOTE), la jerarquía con búsqueda aleatoria de hiperparámetros alcanza un F1 macro de 0.66 frente a 0.60 de una línea base plana, con una partición distinta de la del primer enfoque.
+\par\vspace{.5em}
+\noindent\small\textbf{\textit{Palabras clave}---}mantenimiento correctivo, tiempo de paro, análisis exploratorio de datos, clasificación de texto, TF-IDF, modelo exponencial, moldeo por inyección.
+\end{minipage}\end{center}
+\vspace{1em}
+\end{@twocolumnfalse}
+]
+
+%==================================================================
+\section{Introducción}
+En una planta de moldeo por inyección de plástico, el tiempo que una máquina permanece detenida impacta directamente la producción. Cada vez que una máquina de inyección (IMM), un robot o un equipo periférico (secador, termorregulador, alimentador, etc.) falla, el área de operaciones abre un ticket de mantenimiento correctivo. El ticket contiene una solicitud en texto libre, el equipo afectado, las marcas de tiempo de apertura y actualización y, al cierre, una descripción del trabajo realizado por el técnico. Posteriormente se agregan campos de clasificación: la categoría de falla (\textit{issue}), el subsistema, el tipo de equipo y el dispositivo específico.
+
+Esa clasificación se captura a mano, es costosa y no es uniforme. En el conjunto de datos analizado, cerca del 17.5\,\% de los tickets no tiene categoría de falla, subsistema ni dispositivo, y una parte importante de los que sí la tienen presenta errores ortográficos o etiquetas duplicadas. Esto limita cualquier análisis posterior de confiabilidad, porque no es posible agrupar con certeza el tiempo de paro por causa.
+
+Este documento es un avance del reporte final del proyecto. Incluye el planteamiento de los problemas (Sección~I-A), la descripción del conjunto de datos (Sección~II) y los resultados más relevantes del análisis exploratorio (Sección~III). La Sección~IV describe el preprocesamiento aplicado, la Sección~V los experimentos realizados, la Sección~VI sus resultados y la Sección~VII resume los siguientes pasos.
+
+\subsection{Descripción de los problemas a resolver}
+El proyecto aborda dos problemas relacionados.
+
+\textit{Problema 1: clasificación automática del dispositivo.} Dada la descripción de cierre del trabajo (\texttt{Work Description (Close Details)}), se busca predecir el dispositivo intervenido (\texttt{Device}, p.\,ej. \textit{operation}, \textit{process parameter}, \textit{nozzle heater}, \textit{screw cleaning}). Es un problema de clasificación multiclase sobre texto corto, en español, con vocabulario técnico, errores de redacción y fuerte desbalance de clases. Tras filtrar las clases con menos de 10 ejemplos, el problema tiene 87 clases y 3,625 tickets. Como las clases raras pesan igual que las frecuentes, la métrica principal es el F1 macro. Resolverlo permitiría completar la clasificación faltante y reducir el trabajo manual.
+
+\textit{Problema 2: caracterización y priorización del tiempo de paro.} Se busca entender qué equipos, tipos de falla, razones y periodos concentran el \textit{downtime}, qué diferencias son estadísticamente significativas y cuál es la confiabilidad de cada equipo (MTTR, MTBF y disponibilidad estimada). También se evalúa si el tiempo entre fallas de cada equipo puede describirse con una distribución exponencial, lo que permitiría estimar el riesgo de falla en un horizonte dado. El resultado esperado es una lista priorizada de dónde conviene enfocar el esfuerzo de mantenimiento.
+
+\textit{Avances preliminares del Problema 1.} Se compararon cuatro modelos que combinan dos representaciones del texto (TF-IDF~\cite{sparckjones1972} con unigramas y bigramas, y \textit{embeddings} de Nomic Embed~\cite{nussbaum2024}) con dos clasificadores (SVM~\cite{cortes1995} y bosque aleatorio~\cite{breiman2001}), implementados con scikit-learn~\cite{pedregosa2011}. Se usó una partición estratificada 80/20 y validación cruzada de cinco pliegues. El mejor modelo fue TF-IDF con bosque aleatorio (F1 macro en prueba $\approx 0.67$, \textit{accuracy} $\approx 0.73$), mientras que su F1 macro de entrenamiento fue de $0.995$; es decir, existe sobreajuste. Los \textit{embeddings} no superaron a TF-IDF, lo que sugiere que en estas descripciones pesa más la coincidencia de términos técnicos específicos que la similitud semántica general (hipótesis aún no verificada). Como segundo enfoque se está probando reducir el texto a raíces con el \textit{stemmer} Snowball~\cite{porter2001} para buscar reglas casi uno a uno entre palabras y dispositivos, y con ello una clasificación jerárquica con coincidencia exacta para las clases raras, aumento de datos con SMOTE~\cite{chawla2002} y búsqueda aleatoria de hiperparámetros (Sección~V-B y V-C). Los resultados de los cuatro modelos se presentan en la Sección~VI-A y los del segundo enfoque en la Sección~VI-C.
+
+%==================================================================
+\section{Dataset}
+Los datos recibidos por parte de Flex determinarían la manera en la que se intentaría dar solución a la problemática descrita. Estos se pueden caracterízar de la siguiente manera:
+
+\subsection{Fuentes}
+Se cuenta con dos archivos de Excel del área de mantenimiento:
+\begin{itemize}
+\item \texttt{Resumen\_Downtime\_Current.xlsx}, hoja \texttt{2024}: 10,167 filas y 28 columnas. Cada fila es un paro asociado a un ticket e incluye el \textit{downtime}, la clasificación y los datos del equipo. Es la fuente de todo el análisis de este avance.
+\item \texttt{Clasificacion\_de\_Tickets\_2021.xlsm}, hoja \texttt{Data}: 11,150 filas y 42 columnas con la exportación completa de tickets (estado, código mayor y menor, tipo de problema, fechas de apertura y cierre, ubicación, ID de equipo). Cubre el mismo periodo (1 de enero de 2025 al 24 de agosto de 2026) y 887 nombres de equipo distintos. Todavía no se ha explotado; se prevé usarla para enriquecer los tickets sin clasificar.
+\end{itemize}
+Los nombres de las hojas y del archivo (``2024'', ``2021'') no corresponden al periodo real de los datos, que abarca de enero de 2025 a agosto de 2026. Esto debe confirmarse con quien mantiene los archivos.
+
+\subsection{Variables principales}
+La Tabla~\ref{tab:vars} resume las variables usadas. \textit{Downtime} está expresado en días. Los campos de clasificación son categóricos de alta cardinalidad (561 valores de dispositivo, 96 categorías de falla), y las descripciones son texto libre con una mediana de 15 palabras.
+
+\begin{table}[t]
+\caption{Variables principales del archivo de downtime}
+\label{tab:vars}
+\centering\footnotesize
+\begin{tabular}{@{}p{1.05in}p{0.55in}p{1.6in}@{}}
+\toprule
+Variable & Tipo & Descripción\\\midrule
+Equipo & Categ. (92) & Máquina o equipo con el paro\\
+Opened, Update & Fecha-hora & Apertura y actualización\\
+Reason & Categ. (4) & Razón de paro (correctivo, cambio de modelo, etc.)\\
+Ticket & Texto & ID de ticket (no único)\\
+Downtime & Numérico & Tiempo de paro en días\\
+Description & Texto & Solicitud del operador\\
+Work Description & Texto & Cierre del trabajo (entrada del Problema 1)\\
+ISSUE & Categ. (96) & Categoría de falla\\
+Sub system & Categ. (29) & Subsistema\\
+Eq Type & Categ. (32) & Tipo de equipo (IMM, robot, \dots)\\
+Device & Categ. (561) & Dispositivo (objetivo del Problema 1)\\
+Brand, Model & Categ. (20, 88) & Marca y modelo\\
+Corrective & Categ. (3) & Bandera correctivo / no correctivo\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Calidad de los datos y limpieza}
+La auditoría de calidad encontró lo siguiente: 
+\begin{itemize}
+\item \textit{Valores faltantes.} Las columnas de clasificación (\textit{issue}, subsistema, tipo de equipo, descripción de cierre) están vacías en las mismas $\approx$1,783 filas (17.5\,\%), lo que indica un grupo de tickets que nunca se clasificó, no una ausencia aleatoria (Tabla~\ref{tab:miss}). Además, 1,602 tickets tienen \textit{issue} igual a ``0'', una etiqueta sin información. En conjunto, cerca del 30\,\% del \textit{downtime} no tiene una categoría de falla utilizable.
+\item \textit{Identificador no confiable.} \texttt{Ticket} solo tiene $\approx$5,000 valores únicos en 10,167 filas y 1,779 valores no siguen el formato \texttt{REQ-\#\#\#\#\#\#} (algunos son texto libre). Por ello cada fila se trata como un incidente.
+\item \textit{Tipos de dato.} \texttt{Downtime} se carga como texto por una fila con el valor ``Sin Ticket''; esa fila se eliminó, quedando 10,166.
+\item \textit{Columna constante.} \texttt{Automotive?} vale ``NO'' en todas las filas y se descartó.
+\item \textit{Etiquetas inconsistentes.} Existen variantes de una misma categoría (p.\,ej. ``Wittmann'' y ``WITTMANN'', ``Robot'' y ``robot''), plurales y errores de escritura en \textit{Device}. Para el modelo se unificaron con minúsculas, eliminación de espacios y del plural final.
+\item \textit{Valores atípicos.} Con la regla del rango intercuartílico (\textit{downtime} $>$ 2.47 días) se marcaron 1,009 tickets (9.9\,\%). No se eliminaron, porque en mantenimiento un paro largo es información relevante.
+\end{itemize}
+Para el Problema 1 se conservaron solo los tickets con todos los campos de clasificación y texto de cierre presentes (4,211) y, de ellos, los dispositivos con al menos 10 ejemplos, quedando 3,625 tickets y 87 clases.
+
+\begin{table}[t]
+\caption{Valores faltantes (de 10,167 filas)}
+\label{tab:miss}
+\centering\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Columna & Faltantes & \%\\\midrule
+ISSUE, Clase, Sub system, Eq Type & 1,783--1,784 & 17.5\\
+Work Description (cierre) & 1,783 & 17.5\\
+Model & 1,605 & 15.8\\
+Brand & 1,491 & 14.7\\
+Class2 / 2nd class & 1,349--1,354 & 13.3\\
+Corrective & 1,258 & 12.4\\
+Device & 1,251 & 12.3\\
+Equipo 26 & 963 & 9.5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==================================================================
+\section{Exploratory Data Analysis}
+Todo el análisis se hizo sobre los 10,166 tickets limpios (92 equipos, del 2 de enero de 2025 al 23 de agosto de 2026), con 10,264 días de \textit{downtime} acumulado. Este total es la suma por ticket y puede traslaparse entre máquinas distintas, por lo que no equivale a días calendario.
+
+\subsection{Distribución del tiempo de paro}
+El \textit{downtime} tiene una media de 1.01 días, pero una mediana de 0.39 días ($\approx$9.4 horas), y un máximo de 67.8 días (Tabla~\ref{tab:desc}). El sesgo es de 11.5, por lo que se trabaja también en escala logarítmica (Fig.~\ref{fig:hist}). La cola larga es relevante: el 10\,\% de los tickets más largos suma el 52.9\,\% del tiempo de paro total, y los 1,009 atípicos suman el 52.8\,\%. Una prueba de Shapiro-Wilk ($W=0.342$, $p<10^{-60}$) confirma que no es normal, por lo que se emplean pruebas no paramétricas.
+
+\begin{table}[t]
+\caption{Estadística descriptiva de downtime (días)}
+\label{tab:desc}
+\centering\footnotesize
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+$n$ & Media & Desv. & Mediana & P90 & P99 & Máx.\\\midrule
+10,166 & 1.01 & 2.21 & 0.39 & 2.45 & 8.95 & 67.8\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f1_hist.pdf}
+\caption{Distribución de \textit{downtime}: escala original (truncada en 10 días) y logarítmica.}
+\label{fig:hist}
+\end{figure}
+
+\subsection{Concentración por equipo}
+La Tabla~\ref{tab:equipos} muestra los seis equipos con más \textit{downtime}. El mayor contribuyente individual, Las Vegas, aporta el 4.6\,\% del total, y también es el de menor disponibilidad estimada entre los seis (55.8\,\%). La concentración es moderada: los 20 equipos principales suman el 41.7\,\% del tiempo de paro y se requieren 55 de los 92 equipos para llegar al 80\,\% (Fig.~\ref{fig:pareto}). Es decir, no hay un grupo reducido de máquinas que explique casi todo el problema. También hay perfiles distintos: LaBarranca y Cleopatra son los equipos con más tickets (518 y 449) pero con paros cortos (0.38 y 0.36 días en promedio), mientras que Charros e Hidalgo tienen pocos tickets con paros largos (promedios de 1.74 y 2.38 días).
+
+Para medir confiabilidad se calculó el MTTR como el \textit{downtime} promedio por ticket, el MTBF como el tiempo medio entre aperturas consecutivas del mismo equipo y la disponibilidad como $\mathrm{MTBF}/(\mathrm{MTBF}+\mathrm{MTTR})$. Es una aproximación, porque no se tiene un registro de tiempo en operación. Entre equipos con al menos 5 incidentes, Ahualulco tiene la menor disponibilidad estimada (36.7\,\%).
+
+\begin{table}[t]
+\caption{Seis equipos con mayor downtime total}
+\label{tab:equipos}
+\centering\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Equipo & Tickets & Días & MTTR & MTBF & Disp. (\%)\\\midrule
+Las Vegas & 389 & 472.1 & 1.21 & 1.53 & 55.8\\
+Charros & 175 & 304.4 & 1.74 & 3.42 & 66.3\\
+LaGloriosa & 281 & 302.5 & 1.08 & 2.00 & 65.0\\
+Consentida & 260 & 301.3 & 1.16 & 2.27 & 66.2\\
+Chorreada & 235 & 248.1 & 1.06 & 2.52 & 70.5\\
+Dormida & 175 & 223.9 & 1.28 & 3.16 & 71.2\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f2_pareto.pdf}
+\caption{Pareto del \textit{downtime} por equipo (25 principales). La línea punteada marca el 80\,\%.}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{Razones y categorías de falla}
+El 77.6\,\% de los tickets (7,890) tiene como razón ``Mantenimiento--Mantto. correctivo'' y concentra el 70.2\,\% del \textit{downtime} (media de 0.91 días). Los 2,201 tickets de ``Cambio de modelo--Falla mantenimiento'' (21.7\,\%) aportan el 29.1\,\% del tiempo, con una media más alta (1.36 días). Las razones ``falta de refacciones'' (44 tickets) y ``limpieza de husillo'' (31) son marginales.
+
+Entre las categorías de falla con etiqueta informativa, la falla eléctrica es la que más tiempo acumula (1,305 días, 12.7\,\% del total), seguida de servicios varios (632), modificación de parámetros de calibración (439), falla de resistencia del barril (386) y componente roto (381) (Fig.~\ref{fig:issue}). En subsistemas destacan la unidad de inyección (1,780 días), el control eléctrico (1,251) y la unidad de cierre (1,028); por tipo de equipo, las IMM acumulan 4,640 días y los robots 2,019; y por marca, NISSEI (2,591) y Krauss Maffei (1,574). Hay que considerar que las categorías ``0'' y las filas sin clasificar suman cerca del 30\,\% del tiempo, por lo que estas posiciones pueden cambiar al completarse la clasificación.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f3_issue.pdf}
+\caption{Diez categorías de falla con mayor \textit{downtime} (se excluyen las etiquetas ``0'' y sin clasificar).}
+\label{fig:issue}
+\end{figure}
+
+\subsection{Patrones temporales}
+La actividad semanal es estable: en 86 semanas hubo en promedio 118 tickets y 119 días de \textit{downtime} por semana, sin una tendencia clara de mejora o deterioro (Fig.~\ref{fig:weekly}). El pico fue la semana del 8 de junio de 2025, con 270 días, y conviene revisar si se debió a un evento puntual o a tickets de duración extrema. Por día de la semana, el miércoles acumula el mayor \textit{downtime} (1,634 días) y el domingo el menor (1,267), una diferencia moderada. Por hora, la apertura de tickets se concentra a las 16 h (626 tickets) y a las 22 h (572), y es mínima entre las 3 y las 7 h ($\approx$300); una posible relación con los cambios de turno queda por verificar (Fig.~\ref{fig:time}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f4_weekly.pdf}
+\caption{Tickets y \textit{downtime} por semana.}
+\label{fig:weekly}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f5_time.pdf}
+\caption{\textit{Downtime} total por día de la semana y tickets por hora de apertura.}
+\label{fig:time}
+\end{figure}
+
+\subsection{Análisis de texto y de la variable objetivo}
+Las solicitudes (\texttt{Description}) son muy formulaicas: las palabras más frecuentes son ``favor'' (5,366), ``revisar'' (3,114), ``gracias'' (2,350) y ``alarma'' (1,850). Las descripciones de cierre son más informativas: ``máquina'' (1,387), ``realiza'' (1,095), ``robot'' (943), ``cambia'' (672), ``tarjeta'' (633), ``molde'' (578) y ``conector'' (573). Para el subconjunto del Problema 1, la descripción de cierre tiene en promedio 22 palabras (mediana de 15).
+
+La variable objetivo está muy desbalanceada (Fig.~\ref{fig:tail}). Hay 285 dispositivos distintos en el subconjunto, de los cuales 71 aparecen una sola vez y solo 87 tienen al menos 10 tickets. Las clases más frecuentes son \textit{operation} (377), \textit{process parameter} (242), \textit{validation} (204) y \textit{installation} (160); la mediana de las clases conservadas es de 23 tickets. Este desbalance explica por qué la \textit{accuracy} de los modelos preliminares ($\approx$0.73) es mayor que su F1 macro ($\approx$0.67): las clases raras son las que más lo reducen.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f6_tail.pdf}
+\caption{Frecuencia de las 285 clases de dispositivo ordenadas por rango (escala logarítmica). La línea punteada es el umbral de 10 tickets.}
+\label{fig:tail}
+\end{figure}
+
+\subsection{Correlación y pruebas estadísticas}
+Las únicas variables numéricas son el \textit{downtime} y campos de calendario, y no hay correlación relevante entre ellos (coeficientes entre $-0.06$ y $0.04$ con el \textit{downtime}). Las relaciones de interés son con variables categóricas, que se evaluaron con pruebas no paramétricas:
+\begin{itemize}
+\item Kruskal-Wallis~\cite{kruskal1952} entre los seis equipos con más tickets: $H=305.8$, $p<10^{-60}$.
+\item Kruskal-Wallis entre las cuatro razones de paro: $H=246.0$, $p<10^{-50}$.
+\item Chi-cuadrada entre tipo de equipo y la bandera correctivo/no correctivo: $\chi^2=224.0$ (30 g.l.), $p<10^{-30}$. Esta prueba tiene muchas celdas con pocos casos, por lo que debe interpretarse con cautela.
+\end{itemize}
+En conjunto, el \textit{downtime} difiere significativamente por equipo y por razón, y la proporción de trabajo correctivo depende del tipo de equipo.
+
+%==================================================================
+\section{Preprocessing}
+Esta sección describe el preprocesamiento de los datos para los dos problemas. Para el mapeo de la descripción al dispositivo (Problema 1) el procedimiento ya está implementado y probado. Para la predicción de \textit{downtime} se describe el procedimiento derivado de las decisiones de limpieza del EDA y de las observaciones sobre la distribución de la variable, que se terminará de fijar al entrenar los modelos.
+
+\subsection{Mapeo de descripción a dispositivo}
+\textit{1) Selección de registros.} Se parte de los 10,167 tickets de la hoja \texttt{2024}. Se eliminan las filas con cualquier valor faltante (7,688 filas completas) y las que tienen el valor ``0'' como marcador de dato no capturado en \textit{issue}, subsistema, tipo de equipo o descripción de cierre. Quedan 4,211 tickets, ya que el texto y las tres etiquetas jerárquicas son necesarios para entrenar y evaluar.
+
+\textit{2) Normalización de las etiquetas.} El campo \texttt{Device} tiene 402 valores distintos en estos registros, varios de ellos variantes de una misma categoría. Para cada etiqueta se convierte a minúsculas (293 valores), se eliminan los espacios y se quita una ``s'' final, con una regla adicional para las etiquetas que contienen \textit{leak} (285 valores). La regla de la ``s'' final es una heurística simple que puede fusionar etiquetas que no son plurales; se revisará al analizar la matriz de confusión.
+
+\textit{3) Filtrado de clases raras.} Se conservan solo los dispositivos con al menos 10 tickets, porque con menos ejemplos no es posible estratificar la partición ni la validación cruzada. Esto deja 87 clases y 3,625 tickets (35.7\,\% de los tickets originales), y descarta 198 clases, de las cuales 71 aparecen una sola vez (Tabla~\ref{tab:funnel}).
+
+\begin{table}[t]
+\caption{Reducción de registros en el preprocesamiento del Problema 1}
+\label{tab:funnel}
+\centering\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Paso & Tickets & Clases\\\midrule
+Hoja original & 10,167 & --\\
+Sin valores faltantes & 7,688 & --\\
+Sin marcador ``0'' & 4,211 & 285\\
+Clases con $\geq$ 10 tickets & 3,625 & 87\\
+Entrenamiento (80\,\%) & $\approx$2,900 & 87\\
+Prueba (20\,\%) & $\approx$725 & 87\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{4) Partición de los datos.} Se separa el 20\,\% como conjunto de prueba, estratificado por dispositivo y con semilla fija (42). Sobre el 80\,\% restante se aplica validación cruzada estratificada de cinco pliegues con mezcla. Las transformaciones del texto forman parte de un \textit{pipeline} junto con el clasificador, de modo que se ajustan solo con los datos de entrenamiento de cada pliegue y no hay fuga de información hacia validación o prueba.
+
+\textit{5) Representación del texto.} Se compararon dos representaciones de la descripción de cierre:
+\begin{itemize}
+\item \textit{TF-IDF.} Unigramas y bigramas, ignorando los términos que aparecen en menos de dos documentos. El vocabulario se aprende en cada pliegue.
+\item \textit{Embeddings.} Vectores del modelo Nomic Embed~\cite{nussbaum2024} con el prefijo de tarea ``\texttt{classification:}'' y normalización unitaria. No requiere ajuste, por lo que el texto se codifica tal cual.
+\end{itemize}
+En ambos casos se trabaja con el texto sin eliminar palabras vacías ni corregir la ortografía. Para el desbalance de clases, el SVM usa pesos balanceados por clase; el bosque aleatorio no, y se confía en la métrica F1 macro para evaluar.
+
+\textit{6) Segundo enfoque: reducción a raíces.} Se observó que cada dispositivo tiene muchas descripciones distintas, en gran parte por diferencias de redacción. Para reducirlas se pasa el texto a minúsculas, se extraen las palabras con expresiones regulares y se aplica el \textit{stemmer} Snowball en español~\cite{porter2001}, ignorando palabras vacías. Después se cuenta cuántas descripciones únicas quedan por dispositivo para evaluar si existe una regla casi uno a uno entre palabras y dispositivos. A diferencia del primer enfoque, aquí no se descartan las clases con menos de 10 tickets, por lo que se parte de los 4,211 tickets y las 285 clases del paso 2. El procedimiento experimental se describe en la Sección~V-B y sus resultados en la Sección~VI-C. Un punto a considerar es que las descripciones también contienen términos en inglés (nombres de componentes), que un \textit{stemmer} en español no procesa.
+
+\subsection{Predicción de downtime}
+La variable objetivo es el \textit{downtime} de cada ticket, en días. Las decisiones de preprocesamiento son las siguientes.
+
+\textit{1) Limpieza.} Se convierte \texttt{Downtime} a numérico y se elimina la fila con valor no numérico (``Sin Ticket''), quedando 10,166 tickets. Se convierten las fechas \texttt{Opened} y \texttt{Update} a fecha-hora, se eliminan los espacios sobrantes en las columnas categóricas y se descarta la columna constante \texttt{Automotive?}. A diferencia del mapeo de dispositivos, aquí no se eliminan las filas con datos faltantes, porque el \textit{downtime} sí está presente en ellas: los vacíos de las columnas categóricas se rellenan con la categoría explícita ``Desconocido'', y el marcador ``0'' se trata como esa misma categoría.
+
+\textit{2) Transformación de la variable objetivo.} Dado el sesgo de 11.5 y la cola larga, se propone modelar $\log(1+\textit{downtime})$ y revertir la transformación al evaluar. Los atípicos (1,009 tickets, 9.9\,\%) no se eliminan: se conservan con una bandera, porque aportan el 52.8\,\% del tiempo de paro y eliminarlos quitaría justo los eventos de interés. Las métricas se reportarán con medidas robustas (p.\,ej. error absoluto mediano), además del error cuadrático.
+
+\textit{3) Variables derivadas.} A partir de \texttt{Opened} se extraen la hora, el día de la semana, el mes y la semana del año, ya que el EDA mostró variación en la hora de apertura y el día de la semana. Del texto de la solicitud (\texttt{Description}) se extrae una representación TF-IDF, y se pueden incorporar el equipo, la marca, el modelo y la razón de paro.
+
+\textit{4) Codificación de categorías.} Las variables de baja cardinalidad (\texttt{Reason}, tipo de equipo) se codifican con \textit{one-hot}. Las de alta cardinalidad (\texttt{Equipo}, con 92 valores, y modelo, con 88) requieren agrupar las categorías poco frecuentes o usar una codificación basada en el objetivo calculada dentro de cada pliegue. Antes de codificar, se unifican las variantes de mayúsculas y minúsculas (p.\,ej. ``Wittmann'' y ``WITTMANN'').
+
+\textit{5) Fuga de información y partición.} Algunas columnas solo se conocen al cerrar el ticket (la descripción de cierre, la clasificación de falla y la hora de \texttt{Update}). Si el objetivo es estimar el \textit{downtime} al abrir el ticket, estas variables deben excluirse, o sustituirse por las predichas por el modelo del Problema 1. Como los datos son una serie temporal (enero de 2025 a agosto de 2026), se propone una partición cronológica, con los meses más recientes como prueba, en lugar de una aleatoria, para no evaluar con información del futuro. Los equipos con muy pocos tickets pueden quedar sin historial en el conjunto de entrenamiento, y este caso debe contemplarse.
+
+%==================================================================
+\section{Experimentos}
+Esta sección describe los experimentos realizados. Para el Problema 1 se comparan cuatro modelos sobre las clases con al menos 10 tickets (Sección~V-A) y se prueba un segundo enfoque basado en raíces de palabras y en una jerarquía de clasificadores (Secciones~V-B y V-C). Para el Problema 2 se ajusta un modelo exponencial al tiempo entre fallas de cada equipo (Sección~V-D). Todos los experimentos usan semillas fijas (42, y 123 para el \textit{bootstrap}) para que sean reproducibles.
+
+\subsection{Comparación de cuatro modelos}
+Se evaluaron cuatro \textit{pipelines} que resultan de combinar dos representaciones de la descripción de cierre con dos clasificadores (Tabla~\ref{tab:config}). Se aplican a los 3,625 tickets y 87 clases del subconjunto filtrado, con la partición estratificada 80/20 y la validación cruzada de cinco pliegues descritas en la Sección~IV-A. Los hiperparámetros se dejaron en sus valores por defecto de scikit-learn~\cite{pedregosa2011}, salvo los indicados en la tabla.
+
+\begin{table}[t]
+\caption{Configuración de los componentes de los modelos}
+\label{tab:config}
+\centering\footnotesize
+\begin{tabular}{@{}p{0.85in}>{\raggedright\arraybackslash}p{2.35in}@{}}
+\toprule
+Componente & Configuración\\\midrule
+TF-IDF & Unigramas y bigramas; \texttt{min\_df} $=2$\\
+Nomic Embed & \texttt{nomic-embed-text-v1.5}; prefijo ``\texttt{classification:}''; normalización unitaria\\
+SVM & Pesos de clase balanceados\\
+Bosque aleatorio & Semilla 42; sin pesos de clase\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Para cada modelo se registró el F1 macro de entrenamiento y de validación en cada pliegue. Después se reentrenó con todo el conjunto de entrenamiento y se midieron \textit{accuracy}, \textit{recall} macro y F1 macro en el conjunto de prueba. El F1 macro es la métrica principal porque da el mismo peso a cada clase sin importar su tamaño. La diferencia entre el F1 macro de entrenamiento y el de validación se usa como indicador de sobreajuste.
+
+\subsection{Segundo enfoque: raíces de palabras y clasificación jerárquica}
+\textit{1) Prueba de concepto.} Para cada dispositivo se cuenta cuántas descripciones de cierre distintas hay y se compara con su número de tickets, antes y después de reducir el texto a raíces (Sección~IV-A, paso 6). Si la reducción agrupa descripciones que solo difieren en la redacción, el número de descripciones distintas por dispositivo disminuye y es más plausible una regla casi uno a uno entre palabras y dispositivos.
+
+\textit{2) Partición.} Como no se descartan las clases con menos de 10 tickets, se trabaja con 285 clases. Para conservar ejemplos de cada clase en entrenamiento y en prueba, dentro de cada una se separa el 20\,\% de los registros (al menos uno, y dejando al menos uno en entrenamiento) con semilla 42; las clases con un solo ticket quedan únicamente en entrenamiento. Se obtienen 3,347 tickets de entrenamiento y 864 de prueba. El vocabulario y los pesos IDF de TF-IDF (unigramas y bigramas, \texttt{min\_df} $=1$) se ajustan solo con el conjunto de entrenamiento. Dado que el conjunto de prueba y el número de clases cambian, las métricas de este enfoque no son directamente comparables con las de la Sección~V-A.
+
+\textit{3) Modelos.} Se comparan dos estrategias sobre el texto reducido a raíces. La línea base es un solo clasificador, una SVM lineal con pesos de clase balanceados. La estrategia jerárquica (Fig.~\ref{fig:jerarquia}) asigna primero una clase por coincidencia exacta y, si no hay coincidencia, pasa el ticket por tres niveles de bosques aleatorios (300 árboles, pesos balanceados por submuestra). Los niveles se definen según el número de tickets de entrenamiento de cada clase: el nivel 1 separa las clases con más de 100 tickets del resto (``otras''); el nivel 2, entrenado solo con los tickets que no pertenecen a esas clases, separa las de 21 a 100 tickets de las demás; y el nivel 3 distingue las clases restantes con 10 a 20 tickets. Las clases con menos de 10 tickets no se aprenden con un clasificador: solo se asignan cuando la descripción reducida coincide exactamente con una descripción de entrenamiento que pertenece a una única clase. Los umbrales y el mapa de coincidencias exactas se calculan únicamente con el conjunto de entrenamiento. Los tickets de clases con menos de 10 ejemplos que no coinciden exactamente con ninguna descripción conocida no pueden clasificarse correctamente por construcción.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f7_jerarquia.pdf}
+\caption{Esquema de la clasificación jerárquica con coincidencia exacta. Los umbrales se calculan con los tickets de entrenamiento de cada clase.}
+\label{fig:jerarquia}
+\end{figure}
+
+\subsection{Aumento de datos y búsqueda de hiperparámetros}
+Se probaron dos extensiones por separado.
+
+\textit{1) SMOTE.} Se aplicó la técnica SMOTE~\cite{chawla2002}, con la implementación de \textit{imbalanced-learn}~\cite{lemaitre2017}, únicamente a la matriz TF-IDF de entrenamiento y sobre un clasificador plano (SVM con núcleo lineal y pesos balanceados). Las clases con al menos dos ejemplos y menos que la mediana del tamaño de las clases se aumentan hasta aproximadamente ese tamaño mediano; las clases con un solo ejemplo no se sintetizan, porque SMOTE necesita vecinos. La evaluación se hace sobre el conjunto de prueba original, sin sobremuestreo.
+
+\textit{2) Búsqueda aleatoria de hiperparámetros.} Para la estrategia jerárquica se usó una SVM en cada nivel, con TF-IDF dentro del \textit{pipeline} para que el vocabulario de cada pliegue se ajuste solo con su partición de entrenamiento. Los hiperparámetros se eligieron con búsqueda aleatoria~\cite{bergstra2012} de 12 combinaciones y validación cruzada con F1 macro como criterio: el parámetro $C$ con distribución log-uniforme entre $10^{-2}$ y $10^{2}$, el núcleo (lineal o RBF) y el parámetro $\gamma$ (\texttt{scale} o \texttt{auto}). El número de pliegues es el menor entre 3 y el tamaño de la clase más pequeña de cada nivel.
+
+\subsection{Modelo exponencial del tiempo entre fallas}
+Para cada equipo, el tiempo entre fallas es la diferencia en días entre fechas de apertura (\texttt{Opened}) consecutivas y distintas, considerando solo intervalos positivos. Se ajusta una distribución exponencial sin parámetro de ubicación, cuya escala se estima por máxima verosimilitud (la media de los intervalos). El ajuste se evalúa con las pruebas de Kolmogorov-Smirnov (KS) y de Cramér-von Mises (CvM). Como la escala se estima con los mismos datos, los valores $p$ de las pruebas estándar no son válidos~\cite{lilliefors1969}; por ello se calibran con \textit{bootstrap} paramétrico: se simulan 399 muestras exponenciales del mismo tamaño, se vuelve a estimar la escala en cada una y se calcula $p=(1+\#\{\text{estadísticos simulados}\geq\text{observado}\})/400$, cuyo mínimo es $0.0025$. Se exige un mínimo de 8 intervalos por equipo y un nivel de significancia de 0.05. Solo se reportarían el tiempo esperado entre fallas y el riesgo acumulado $1-e^{-t/\mu}$ de al menos una falla en $t$ días para los equipos cuyo ajuste no se rechaza en ambas pruebas. No rechazar el ajuste no demostraría que el modelo es verdadero, y los intervalos observados pueden verse afectados por el inicio y el fin del registro, por cambios en la operación o por fallas no registradas.
+
+%==================================================================
+\section{Resultados}
+\subsection{Comparación de los cuatro modelos}
+La Tabla~\ref{tab:modelos} y las Figs.~\ref{fig:modelos} y~\ref{fig:metricas} resumen el desempeño de los cuatro \textit{pipelines}. El mejor modelo fue TF-IDF con bosque aleatorio, con el F1 macro más alto en validación cruzada (0.693) y en prueba (0.673), y con la mayor \textit{accuracy} (0.734) y el mayor \textit{recall} macro (0.647) en prueba. Sin embargo, su ventaja en prueba es pequeña: Nomic con bosque aleatorio y TF-IDF con SVM quedan a menos de 0.007 de F1 macro (0.667 en ambos casos). En validación cruzada la distancia es algo mayor (0.015 y 0.022), pero sigue siendo del orden de la variación entre pliegues (Sección~VI-B).
+
+\begin{table}[t]
+\caption{Desempeño de los cuatro modelos (F1 macro de entrenamiento y validación cruzada; métricas de prueba)}
+\label{tab:modelos}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & \multicolumn{2}{c}{F1 macro} & \multicolumn{3}{c}{Prueba}\\\cmidrule(lr){2-3}\cmidrule(l){4-6}
+Modelo & Entren. & Val. cruz. & Acc. & Recall & F1\\\midrule
+Nomic + SVM & 0.828 & 0.626 & 0.575 & 0.636 & 0.607\\
+TF-IDF + SVM & 0.961 & 0.671 & 0.623 & 0.589 & 0.667\\
+Nomic + bosque & 0.996 & 0.678 & 0.705 & 0.610 & 0.667\\
+TF-IDF + bosque & 0.995 & 0.693 & 0.734 & 0.647 & 0.673\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f8_modelos.pdf}
+\caption{F1 macro de entrenamiento, validación cruzada y prueba de los cuatro modelos.}
+\label{fig:modelos}
+\end{figure}
+
+La diferencia entre representaciones depende del clasificador. Con SVM, TF-IDF supera a los \textit{embeddings} por 0.045 de F1 macro en validación cruzada y por 0.060 en prueba (0.667 contra 0.607). Con bosque aleatorio la diferencia es de 0.015 en validación y de 0.006 en prueba. Nomic con SVM fue el modelo más débil en F1 macro y en \textit{accuracy}, aunque su \textit{recall} macro (0.636) fue mayor que el de TF-IDF con SVM (0.589) y que el de Nomic con bosque aleatorio (0.610).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f9_metricas_prueba.pdf}
+\caption{\textit{Accuracy}, \textit{recall} macro y F1 macro de los cuatro modelos en el conjunto de prueba.}
+\label{fig:metricas}
+\end{figure}
+
+\subsection{Sobreajuste y variabilidad}
+Los modelos con bosque aleatorio alcanzan un F1 macro de entrenamiento cercano a 0.996 y de validación de 0.678 y 0.693, es decir, una brecha de 0.32 y 0.30. TF-IDF con SVM muestra una brecha similar (0.29, de 0.961 a 0.671) y Nomic con SVM es el que menos sobreajusta (0.20, de 0.828 a 0.626), pero a cambio de un desempeño menor en validación y en prueba. Por tanto, el sobreajuste afecta a los tres mejores modelos y no se reduce con la configuración actual.
+
+Los resultados también varían entre pliegues (Fig.~\ref{fig:pliegues}): para TF-IDF con bosque aleatorio, el F1 macro de validación va de 0.662 a 0.715, y para Nomic con SVM, de 0.587 a 0.671. El patrón es parecido en los cuatro modelos: el pliegue 2 fue el más desfavorable para todos y los pliegues 3 y 4 los más favorables. Esto sugiere que el desempeño depende de qué ejemplos de las clases con pocos datos caen en cada partición más que del modelo. Esto es coherente con el tamaño del problema: con 87 clases y una mediana de 23 tickets por clase, el conjunto de prueba contiene cerca de cinco tickets por clase en el caso mediano, por lo que una sola predicción cambia de forma apreciable el F1 de una clase.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f10_pliegues.pdf}
+\caption{F1 macro de validación en cada pliegue de la validación cruzada.}
+\label{fig:pliegues}
+\end{figure}
+
+Por último, la relación entre \textit{accuracy} y F1 macro difiere por clasificador. En los bosques aleatorios la \textit{accuracy} (0.705 y 0.734) es mayor que el F1 macro (0.667 y 0.673), lo que indica que las clases frecuentes se clasifican mejor que las raras y que estas últimas limitan el F1 macro. En las SVM ocurre lo contrario (0.575 y 0.623 de \textit{accuracy} contra 0.607 y 0.667 de F1 macro), lo cual es consistente con el uso de pesos de clase balanceados, que favorecen a las clases raras a costa de la \textit{accuracy}.
+
+\subsection{Segundo enfoque y aumento de datos}
+Este enfoque se evaluó sobre los 4,211 tickets y las 285 clases, con 3,347 tickets de entrenamiento y 864 de prueba.
+
+\textit{1) Prueba de concepto.} Reducir el texto a raíces casi no disminuye la variación de las descripciones: el número de pares distintos de dispositivo y descripción pasa de 2,397 a 2,374 (1.0\,\%), y solo en 8 de las 285 clases baja el número de descripciones distintas. Además, en 97 clases todos los tickets tienen una descripción distinta, tanto antes como después de la reducción (71 de ellas con un solo ticket). Por tanto, la reducción a raíces por sí sola no produce una regla casi uno a uno entre descripciones y dispositivos.
+
+\textit{2) Estructura de la jerarquía.} En el conjunto de entrenamiento hay 4 clases con más de 100 tickets, 31 con 21 a 100, 42 con 10 a 20 y 208 con menos de 10. Para estas últimas se obtuvieron 385 coincidencias exactas no ambiguas entre descripciones reducidas y clases.
+
+\textit{3) Comparación de estrategias.} La Fig.~\ref{fig:segundo} resume la \textit{accuracy} y el F1 macro en prueba. La jerarquía con coincidencia exacta eleva el F1 macro de 0.601 (SVM lineal plana) a 0.645, a costa de 0.021 de \textit{accuracy} (de 0.725 a 0.704). SMOTE, aplicado sobre un clasificador plano, aumentó las clases minoritarias con al menos dos ejemplos hasta 8 ejemplos (la mediana), con lo que las filas de entrenamiento pasaron de 3,347 a 3,685 y se aumentaron 84 clases; su F1 macro fue de 0.643 (0.041 más que la línea base), pero la \textit{accuracy} cayó a 0.588 (0.137 menos). Con búsqueda aleatoria de hiperparámetros, la jerarquía alcanzó el mejor F1 macro (0.659, 0.057 más que la línea base) con una \textit{accuracy} de 0.723, similar a la de la línea base. La Tabla~\ref{tab:busqueda} muestra los resultados de la búsqueda en cada nivel.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/f11_segundo_enfoque.pdf}
+\caption{\textit{Accuracy} y F1 macro en prueba de las estrategias del segundo enfoque (285 clases, 864 tickets de prueba).}
+\label{fig:segundo}
+\end{figure}
+
+\begin{table}[t]
+\caption{Búsqueda aleatoria de hiperparámetros por nivel de la jerarquía}
+\label{tab:busqueda}
+\centering\footnotesize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Nivel & F1 macro (val. cruz.) & Mejor $C$\\\midrule
+1: $>$100 contra otras & 0.734 & 2.54\\
+2: 21--100 contra otras & 0.748 & 8.47\\
+3: 10--20 & 0.756 & 8.47\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Estas comparaciones tienen limitaciones. La línea base (SVM lineal) y el clasificador usado con SMOTE (SVM con núcleo lineal) no son el mismo modelo, por lo que no se aísla el efecto de SMOTE. La jerarquía con búsqueda cambia a la vez el clasificador (SVM en lugar de bosque aleatorio) y los hiperparámetros, por lo que tampoco se separa el efecto de cada componente. Además, con 864 tickets de prueba y 285 clases, muchas con uno o dos tickets de prueba, diferencias de uno o dos centésimos de F1 macro deben interpretarse con cautela. Por último, estos valores (F1 macro entre 0.60 y 0.66) no son comparables con los del primer enfoque (entre 0.61 y 0.67), porque cambian el conjunto de prueba y el número de clases (285 contra 87).
+
+\subsection{Modelo exponencial del tiempo entre fallas}
+Ningún equipo supera ambas pruebas de ajuste al nivel de 0.05, por lo que no se reportan tiempos esperados entre fallas ni riesgos acumulados bajo el modelo exponencial. La Tabla~\ref{tab:exp} muestra los cinco equipos con más intervalos y los cuatro con menos intervalos entre los que se pudieron evaluar (el equipo con 4 intervalos no alcanza el mínimo de 8). En los cinco equipos con más intervalos los estadísticos KS están entre 0.35 y 0.55 y ninguna de las 399 réplicas simuladas alcanzó el valor observado ($p=0.0025$ en ambas pruebas). El rechazo tampoco se limita a las muestras grandes: Jamay y Tequila, con 15 y 13 intervalos, también tienen $p=0.0025$ en las dos pruebas. El caso más cercano entre los mostrados es Vertuo ($p_{\mathrm{KS}}=0.0425$, $p_{\mathrm{CvM}}=0.030$), que igualmente se rechaza.
+
+\begin{table}[t]
+\caption{Ajuste exponencial del tiempo entre fallas (\textit{bootstrap} paramétrico, 399 réplicas)}
+\label{tab:exp}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Equipo & Interv. & Media (d) & KS & $p_{\mathrm{KS}}$ & CvM & $p_{\mathrm{CvM}}$\\\midrule
+LaBarranca & 517 & 1.14 & 0.52 & 0.0025 & 51.64 & 0.0025\\
+Cleopatra & 448 & 1.31 & 0.55 & 0.0025 & 49.48 & 0.0025\\
+Las Vegas & 388 & 1.53 & 0.35 & 0.0025 & 18.82 & 0.0025\\
+LaGloriosa & 280 & 2.00 & 0.41 & 0.0025 & 18.97 & 0.0025\\
+Consentida & 259 & 2.27 & 0.41 & 0.0025 & 17.56 & 0.0025\\
+\midrule
+Jamay & 15 & 7.70 & 0.51 & 0.0025 & 0.92 & 0.0025\\
+Vertuo & 13 & 5.45 & 0.28 & 0.0425 & 0.22 & 0.0300\\
+Tequila & 13 & 9.31 & 0.49 & 0.0025 & 0.73 & 0.0025\\
+Tlajomulco & 8 & 20.34 & 0.80 & 0.0025 & 1.58 & 0.0025\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El resultado indica que el tiempo entre aperturas de tickets no se comporta como un proceso sin memoria con tasa constante. Una posible explicación, aún no verificada, es que los tickets se abran en ráfagas (por turnos o por fallas encadenadas), lo cual es coherente con la concentración de aperturas a las 16 y a las 22 h observada en la Sección~III-D; también pueden influir los factores mencionados en la Sección~V-D. En consecuencia, la disponibilidad calculada con el MTBF (Sección~III-B) se mantiene como una medida descriptiva y no sustenta, por ahora, predicciones probabilísticas de falla.
+
+\subsection{Discusión}
+Con los datos y la configuración actuales, TF-IDF con bosque aleatorio es la mejor opción para pasar de la descripción de cierre al dispositivo, con un F1 macro cercano a 0.67 en prueba, aunque la diferencia con Nomic con bosque aleatorio y con TF-IDF con SVM es pequeña. Los \textit{embeddings} no mejoraron los resultados frente a TF-IDF. Una posible explicación es que las descripciones contienen vocabulario técnico muy específico, donde coincidir en palabras concretas pesa más que la similitud semántica general, pero esta hipótesis no se probó directamente. El principal problema es el sobreajuste, junto con el desbalance de clases y el reducido tamaño de las clases raras. Estos resultados motivan limitar la profundidad o regularizar el bosque aleatorio y ajustar sus hiperparámetros con búsqueda en malla, revisar la matriz de confusión para identificar los dispositivos que se confunden entre sí, y considerar más datos o agrupar clases raras. En el segundo enfoque, la reducción a raíces no basta para obtener reglas casi uno a uno, pero tratar aparte las clases raras mediante coincidencia exacta y una jerarquía por frecuencia mejora el F1 macro frente a un clasificador plano, y la mejora es mayor al ajustar los hiperparámetros de cada nivel. SMOTE también mejora el F1 macro, pero reduce de forma marcada la \textit{accuracy}. Queda por determinar cuánto de estas diferencias se debe a la jerarquía y cuánto al cambio de clasificador y a la búsqueda de hiperparámetros.
+%==================================================================
+\section{Trabajo a futuro}
+Para el reporte final se planea: (i) reducir el sobreajuste del bosque aleatorio con regularización y búsqueda de hiperparámetros; (ii) revisar la matriz de confusión por dispositivo y agrupar las clases raras o equivalentes; (iii) comparar el segundo enfoque con el primero sobre un mismo conjunto de prueba y separar el efecto de la jerarquía del de SMOTE, del clasificador y de la búsqueda de hiperparámetros; (iv) explotar la hoja \texttt{Data} del archivo de tickets para añadir contexto (código mayor y menor, tipo de problema); (v) entrenar y evaluar los modelos de predicción de \textit{downtime} con el preprocesamiento propuesto; y (vi) validar las métricas de confiabilidad con el registro de tiempo en operación, si está disponible; y (vii) revisar por qué ningún equipo cumple el modelo exponencial del tiempo entre fallas y probar otras distribuciones. También falta redactar la sección de conclusiones del documento final.
+
+%==================================================================
+\begin{thebibliography}{9}
+\bibitem{pedregosa2011} F. Pedregosa \textit{et al.}, ``Scikit-learn: Machine learning in Python,'' \textit{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{nussbaum2024} Z. Nussbaum, J. X. Morris, B. Duderstadt, and A. Mulyar, ``Nomic Embed: Training a reproducible long context text embedder,'' \textit{arXiv:2402.01613}, 2024.
+\bibitem{sparckjones1972} K. Spärck Jones, ``A statistical interpretation of term specificity and its application in retrieval,'' \textit{J. Documentation}, vol. 28, no. 1, pp. 11--21, 1972.
+\bibitem{breiman2001} L. Breiman, ``Random forests,'' \textit{Mach. Learn.}, vol. 45, no. 1, pp. 5--32, 2001.
+\bibitem{cortes1995} C. Cortes and V. Vapnik, ``Support-vector networks,'' \textit{Mach. Learn.}, vol. 20, no. 3, pp. 273--297, 1995.
+\bibitem{porter2001} M. F. Porter, ``Snowball: A language for stemming algorithms,'' 2001. [Online]. Available: https://snowballstem.org
+\bibitem{chawla2002} N. V. Chawla, K. W. Bowyer, L. O. Hall, and W. P. Kegelmeyer, ``SMOTE: Synthetic minority over-sampling technique,'' \textit{J. Artif. Intell. Res.}, vol. 16, pp. 321--357, 2002.
+\bibitem{kruskal1952} W. H. Kruskal and W. A. Wallis, ``Use of ranks in one-criterion variance analysis,'' \textit{J. Amer. Statist. Assoc.}, vol. 47, no. 260, pp. 583--621, 1952.
+\bibitem{lemaitre2017} G. Lemaître, F. Nogueira, and C. K. Aridas, ``Imbalanced-learn: A Python toolbox to tackle the curse of imbalanced datasets in machine learning,'' \textit{J. Mach. Learn. Res.}, vol. 18, no. 17, pp. 1--5, 2017.
+\bibitem{bergstra2012} J. Bergstra and Y. Bengio, ``Random search for hyper-parameter optimization,'' \textit{J. Mach. Learn. Res.}, vol. 13, pp. 281--305, 2012.
+\bibitem{lilliefors1969} H. W. Lilliefors, ``On the Kolmogorov-Smirnov test for the exponential distribution with mean unknown,'' \textit{J. Amer. Statist. Assoc.}, vol. 64, no. 325, pp. 387--389, 1969.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,657 @@
+---
+title: Paso de la columna Q a la AB
+authors:
+    - Mateo Yáñez Tanaka
+    - Diego Barragán Castillo
+    - Fernando Ramos Valdez
+format:
+  html:
+    theme: minty 
+    toc: true
+    embed-resources: true
+    self-contained-math: true
+    html-math-method: katex
+    df-print: kable
+echo: false
+---
+
+El propósito de este documento es presentar el procedimiento que siguió nuestro equipo para pasar de la descripción de trabajo al dispositivo correspondiente.
+
+## Nuestro enfoque
+
+Nuestro enfoque es simple: usaremos técnicas de procesamiento de lenguaje natural para generar features a partir de la descripción y luego los usaremos para entrenar un clasificador que distinga entre las diferentes categorías. Las técnicas que emplearemos son los embeddings semánticos  o la matriz TF-IDF, calculada sobre todas las descripciones.
+
+### Generando los features
+
+Comenzamos cargando los datos y generando los features. Para los embeddings usamos el modelo nomic-embed, y para TF-IDF la implementación de scikit-learn. El propósito es comparar ambos enfoques para ver cuál da los mejores resultados.
+
+```{python}
+import numpy as np
+import pandas as pd
+
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sentence_transformers import SentenceTransformer
+from sklearn.pipeline import Pipeline
+
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.svm import SVC
+from sklearn.naive_bayes import MultinomialNB
+from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.metrics import accuracy_score,recall_score,f1_score,confusion_matrix
+from sklearn.base import BaseEstimator, TransformerMixin
+
+def clean_text(text):
+    text = text.replace(" ", "")
+
+    if text.endswith("s"):
+        text = text[:-1]
+
+    if "leak" in text.lower():
+        text = text[:-1]
+
+    return text
+
+DATA_PATH = "../Data/Resumen_Downtime_Current.xlsx"
+SHEET = '2024'
+
+data = pd.read_excel(DATA_PATH, sheet_name=SHEET, header=0)
+data = data.dropna()
+data = data[(data['ISSUE 13']!= 0) & (data['Sub system 27']!= 0) & (data['Eq Type 26'] != 0) & (data['Work Description (Close Details) 17'] != 0)]
+
+l = data['Device 28'].str.lower()
+l = l.apply(clean_text)
+counts = l.value_counts() 
+values = [k for k in counts.index if counts[k] >= 10]
+
+data = data[data['Device 28'].str.lower().apply(clean_text).isin(values)]
+
+X = data['Work Description (Close Details) 17']
+y = data['Device 28'].str.lower().apply(clean_text)
+```
+
+Para generar los datasets removemos las categorías con menos de 10 apariciones y unificamos las categorías con errores ortográficos.
+
+### Entrenamiento y evaluación
+
+Comparamos cuatro pipelines, que resultan de combinar dos representaciones del texto (embeddings de nomic-embed y TF-IDF con unigramas y bigramas) con dos clasificadores (SVC y Random Forest). Separamos el 20% de los datos como conjunto de prueba, estratificado por categoría, y aplicamos validación cruzada estratificada de cinco folds sobre el 80% restante. Como las categorías están desbalanceadas, la métrica principal es el F1 macro, que da el mismo peso a cada categoría sin importar cuántos ejemplos tenga. Para cada modelo registramos el F1 macro de entrenamiento y de validación en cada fold. Después lo reentrenamos con todo el conjunto de entrenamiento y medimos accuracy, recall macro y F1 macro sobre el conjunto de prueba.
+
+```{python}
+class NomicEmbedder(BaseEstimator, TransformerMixin):
+
+    def __init__(self, model_name="nomic-ai/nomic-embed-text-v1.5"):
+        self.model_name = model_name
+        self.model_ = SentenceTransformer(model_name)
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X):
+        texts = ["classification: " + str(text) for text in X]
+
+        return self.model_.encode(
+            texts,
+            normalize_embeddings=True,
+            show_progress_bar=False
+        )
+
+# Define pipelines
+nomic_pipeline = Pipeline([
+    ("embedder", NomicEmbedder()),
+    ("classifier", SVC(class_weight="balanced"))
+])
+
+tfidf_pipeline = Pipeline([
+    ("tfidf", TfidfVectorizer(ngram_range=(1, 2), min_df=2)),
+    ("classifier", SVC(class_weight="balanced"))
+])
+
+nomic_pipeline_rf = Pipeline([
+    ("embedder", NomicEmbedder()),
+    ("classifier", RandomForestClassifier(random_state=42))
+])
+
+tfidf_pipeline_rf = Pipeline([
+    ("tfidf", TfidfVectorizer(ngram_range=(1, 2), min_df=2)),
+    ("classifier", RandomForestClassifier(random_state=42))
+])
+
+# Train/test split
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
+)
+
+# Stratified cross-validation
+skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+pipelines = {
+    "Nomic SVC": nomic_pipeline,
+    "TF-IDF SVC": tfidf_pipeline,
+    "Nomic Random Forest": nomic_pipeline_rf,
+    "TF-IDF Random Forest": tfidf_pipeline_rf
+}
+
+results = {}
+
+for name, pipeline in pipelines.items():
+
+    train_scores = []
+    cv_scores = []
+
+    print(f"\n{name}")
+
+    for i, (train_index, val_index) in enumerate(
+        skf.split(X_train, y_train), start=1
+    ):
+
+        fold_x_train = X_train.iloc[train_index]
+        fold_y_train = y_train.iloc[train_index]
+
+        fold_x_val = X_train.iloc[val_index]
+        fold_y_val = y_train.iloc[val_index]
+
+        pipeline.fit(fold_x_train, fold_y_train)
+
+        y_train_pred = pipeline.predict(fold_x_train)
+        y_val_pred = pipeline.predict(fold_x_val)
+
+        train_scores.append(
+            f1_score(fold_y_train, y_train_pred,
+                     average="macro", zero_division=0)
+        )
+
+        cv_scores.append(
+            f1_score(fold_y_val, y_val_pred,
+                     average="macro", zero_division=0)
+        )
+
+        print(
+            f"Fold {i} | "
+            f"Train Macro F1: {train_scores[-1]:.4f} | "
+            f"Validation Macro F1: {cv_scores[-1]:.4f}"
+        )
+
+    # Fit final model on the complete training set
+    pipeline.fit(X_train, y_train)
+
+    y_test_pred = pipeline.predict(X_test)
+
+    results[name] = {
+        "Mean Train Macro F1": np.mean(train_scores),
+        "Mean CV Macro F1": np.mean(cv_scores),
+        "Test Accuracy": accuracy_score(y_test, y_test_pred),
+        "Test Macro Recall": recall_score(
+            y_test, y_test_pred, average="macro", zero_division=0
+        ),
+        "Test Macro F1": f1_score(
+            y_test, y_test_pred, average="macro", zero_division=0
+        )
+    }
+
+    print(f"Mean Train Macro F1: {np.mean(train_scores):.4f}")
+    print(f"Mean CV Macro F1: {np.mean(cv_scores):.4f}")
+    print(f"Test Macro F1: {results[name]['Test Macro F1']:.4f}")
+
+
+# Compare pipelines
+results_df = pd.DataFrame(results).T
+print("\nModel comparison:")
+print(results_df)
+```
+
+
+### Resultados
+
+La siguiente tabla resume el desempeño de los cuatro pipelines.
+
+| Modelo | F1 macro (entrenamiento) | F1 macro (validación cruzada) | Accuracy (prueba) | Recall macro (prueba) | F1 macro (prueba) |
+|---|---|---|---|---|---|
+| Nomic + SVC | 0.8277 | 0.6255 | 0.5752 | 0.6355 | 0.6066 |
+| TF-IDF + SVC | 0.9609 | 0.6707 | 0.6234 | 0.5889 | 0.6669 |
+| Nomic + Random Forest | 0.9961 | 0.6782 | 0.7048 | 0.6099 | 0.6668 |
+| TF-IDF + Random Forest | 0.9953 | 0.6930 | 0.7338 | 0.6474 | 0.6730 |
+
+El mejor modelo fue TF-IDF con Random Forest. Obtuvo el F1 macro más alto tanto en validación cruzada (0.6930) como en el conjunto de prueba (0.6730), además de la mejor accuracy (0.7338) y el mejor recall macro (0.6474). Nomic con Random Forest quedó muy cerca en F1 macro de prueba (0.6668), por lo que la diferencia entre ambas representaciones es pequeña cuando se usa este clasificador. Con SVC la diferencia es más clara: TF-IDF supera a Nomic por unos 0.06 puntos de F1 macro en prueba (0.6669 contra 0.6066). Nomic con SVC fue el modelo más débil en casi todas las métricas, aunque su recall macro (0.6355) superó al de TF-IDF con SVC (0.5889).
+
+Los modelos con Random Forest alcanzan un F1 macro de entrenamiento cercano a 0.996, mientras que en validación rondan 0.68 y 0.69. Esa brecha de alrededor de 0.30 indica un sobreajuste importante. TF-IDF con SVC muestra una brecha similar (0.96 contra 0.67), y Nomic con SVC es el que menos sobreajusta (0.83 contra 0.63), pero a cambio de un desempeño menor. Además, los resultados varían entre folds: la validación de TF-IDF con Random Forest va de 0.6617 a 0.7153, y el fold más favorable fue el 3 o el 4 según el modelo. Esto sugiere que el desempeño depende de qué ejemplos de las categorías con pocos datos caen en cada partición.
+
+Otro punto a notar es que la accuracy de los modelos con Random Forest (0.70 y 0.73) es mayor que su F1 macro (0.67). Esto indica que las categorías frecuentes se clasifican mejor que las raras, y que estas últimas son las que más limitan el F1 macro.
+
+### Conclusiones
+
+Con los datos y la configuración actuales, TF-IDF con Random Forest es la mejor opción para pasar de la descripción de trabajo al dispositivo, con un F1 macro cercano a 0.67 en el conjunto de prueba. Los embeddings de nomic-embed no mejoraron los resultados frente a TF-IDF. Una posible explicación es que las descripciones contienen vocabulario técnico muy específico, donde coincidir en palabras concretas pesa más que la similitud semántica general, aunque no probamos esta hipótesis directamente.
+
+Como siguientes pasos, el sobreajuste sugiere probar regularización o límites de profundidad en Random Forest y ajustar los hiperparámetros con búsqueda en malla. También valdría la pena revisar el desempeño por categoría con una matriz de confusión para identificar qué dispositivos se confunden entre sí, y considerar más datos o agrupar categorías raras para mejorar el F1 macro.
+
+## Segundo Enfoque 
+
+Dado que los resultados del primer enfoque no fueron particularmente buenos buscaremos un approach diferente. Al investigar los datos notamos que son decentemente consistentes, es decir, tienen poca variación entre los valores que toman tanto los mensajes como la columna a la que mapea. Viendo esto aislaremos aún más las palabras de los textos como features y veremos si existe algún tipo de regla 1:1 entre las dos columnas. 
+
+### Prueba de concepto
+
+Lo primero que haremos será probar el concepto. Con esto nos referimos a verificar los tipos de mensajes que se le asocian a las diferentes catgorías. Haremos esto viendo las distribuciones condicionadas a cada una de las mismas
+
+```{python}
+import pandas as pd
+import numpy as np
+import seaborn as sns
+import matplotlib.pyplot as plt
+
+data = pd.read_excel(DATA_PATH, sheet_name=SHEET, header=0)
+data = data.dropna()
+data = data[(data['ISSUE 13']!= 0) & (data['Sub system 27']!= 0) & (data['Eq Type 26'] != 0) & (data['Work Description (Close Details) 17'] != 0)]
+
+data['Device 28'] = data['Device 28'].str.lower()
+data['Device 28'] = data['Device 28'].apply(clean_text)
+
+data['Work Description (Close Details) 17'] = data['Work Description (Close Details) 17'].str.lower()
+
+counts = data['Device 28'].value_counts()
+
+for device in data['Device 28'].unique():
+    n_desc = data[data['Device 28'] == device].loc[:,'Work Description (Close Details) 17'].nunique()
+    print(device)
+    print(data[data['Device 28'] == device].loc[:,'Work Description (Close Details) 17'].nunique())
+    print(counts[device] == n_desc)
+    print()
+
+```
+
+Inicialmente parece que cada una de las categorías tiene una variación grande dentro de sí misma pero, analizando unos cuantos registros (y en análisis anteriores) hemos notado que gran cantidad de la variación se debe a problemas con la redacción del texto. Es por esto que añadiremos un poco de nlp a nuestro procesamento antes de ver si se puede construir una regla de decisión a manera de stemming. Este su usará para reducir palabras a sus raíces y así evitar tener problemas cuando las descripciones del trabajo están mal escritas. 
+
+```{python}
+import re
+from nltk.stem import SnowballStemmer
+
+stemmer = SnowballStemmer('spanish', ignore_stopwords=True)
+
+def stem_sentence(text):
+    words = re.findall(r"\b\w+\b", str(text).lower())
+    return ' '.join(stemmer.stem(word) for word in words)
+
+data['Work Description (Close Details) 17'] = data['Work Description (Close Details) 17'].apply(stem_sentence)
+
+for device in data['Device 28'].unique():
+    n_desc = data[data['Device 28'] == device].loc[:,'Work Description (Close Details) 17'].nunique()
+    print(device)
+    print(data[data['Device 28'] == device].loc[:,'Work Description (Close Details) 17'].nunique())
+    print(counts[device] == n_desc)
+    print()
+
+```
+
+### Clasificación con TF-IDF y stemming
+
+Primero comparamos un clasificador único contra una estrategia jerárquica. En esta última, el primer nivel identifica las categorías con más de 100 ejemplos; el segundo separa las categorías con más de 20; y el tercero distingue las categorías restantes con al menos 10 ejemplos. Las categorías con menos de 10 ejemplos no se aprenden con un clasificador: solo se asignan cuando la descripción stemmizada coincide exactamente y de forma no ambigua con una descripción de entrenamiento.
+
+La partición se hace por categoría para conservar ejemplos de cada una en entrenamiento y prueba cuando hay al menos dos registros. Las categorías con un solo registro quedan únicamente en entrenamiento. Los umbrales y el mapa de coincidencias exactas se calculan con el conjunto de entrenamiento.
+
+```{python}
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics import accuracy_score, f1_score
+from sklearn.svm import LinearSVC
+
+TEXT_COLUMN = 'Work Description (Close Details) 17'
+LABEL_COLUMN = 'Device 28'
+OTHER = '__OTHER__'
+NO_EXACT_MATCH = '__NO_EXACT_MATCH__'
+
+# Hold out examples within each class, keeping singleton classes in training.
+rng = np.random.default_rng(42)
+train_indices = []
+test_indices = []
+
+for _, class_indices in data.groupby(LABEL_COLUMN).groups.items():
+    class_indices = np.asarray(list(class_indices))
+    rng.shuffle(class_indices)
+    if len(class_indices) == 1:
+        train_indices.extend(class_indices)
+        continue
+
+    test_size = min(max(1, round(0.2 * len(class_indices))), len(class_indices) - 1)
+    test_indices.extend(class_indices[:test_size])
+    train_indices.extend(class_indices[test_size:])
+
+train_text = data.loc[train_indices, TEXT_COLUMN].astype(str)
+test_text = data.loc[test_indices, TEXT_COLUMN].astype(str)
+y_train = data.loc[train_indices, LABEL_COLUMN].astype(str)
+y_test = data.loc[test_indices, LABEL_COLUMN].astype(str)
+
+# Fit vocabulary and IDF weights on training data only.
+tfidf = TfidfVectorizer(ngram_range=(1, 2), min_df=1)
+X_train_tfidf = tfidf.fit_transform(train_text)
+X_test_tfidf = tfidf.transform(test_text)
+
+# Single-layer baseline.
+baseline = LinearSVC(class_weight='balanced', random_state=42)
+baseline.fit(X_train_tfidf, y_train)
+baseline_predictions = baseline.predict(X_test_tfidf)
+
+
+def fit_stage(features, targets):
+    if targets.nunique() == 1:
+        return None, targets.iloc[0]
+    model = RandomForestClassifier(
+        n_estimators=300,
+        class_weight='balanced_subsample',
+        random_state=42,
+        n_jobs=-1
+    )
+    model.fit(features, targets)
+    return model, None
+
+
+def predict_stage(stage, features):
+    model, constant_label = stage
+    if model is None:
+        return np.full(features.shape[0], constant_label, dtype=object)
+    return model.predict(features)
+
+
+class_counts = y_train.value_counts()
+frequent_labels = set(class_counts[class_counts > 100].index)
+middle_labels = set(class_counts[(class_counts > 20) & (class_counts <= 100)].index)
+final_labels = set(class_counts[(class_counts >= 10) & (class_counts <= 20)].index)
+rare_labels = set(class_counts[class_counts < 10].index)
+
+# Stage 1: frequent labels versus all remaining labels.
+stage1_targets = y_train.where(y_train.isin(frequent_labels), OTHER)
+stage1 = fit_stage(X_train_tfidf, stage1_targets)
+
+# Stage 2 is trained only on rows that stage 1 sends to OTHER.
+stage2_mask = ~y_train.isin(frequent_labels)
+stage2_targets = y_train[stage2_mask].where(
+    y_train[stage2_mask].isin(middle_labels), OTHER
+)
+stage2 = fit_stage(X_train_tfidf[stage2_mask.to_numpy()], stage2_targets)
+
+# Stage 3 learns the remaining labels with 10-20 training examples.
+stage3_mask = y_train.isin(final_labels)
+stage3 = fit_stage(X_train_tfidf[stage3_mask.to_numpy()], y_train[stage3_mask])
+
+# Keep only stemmed descriptions that map to exactly one training label.
+training_pairs = pd.DataFrame({
+    'text': train_text.to_numpy(),
+    'label': y_train.to_numpy()
+})
+description_label_counts = training_pairs.groupby('text')['label'].nunique()
+unambiguous_texts = set(description_label_counts[description_label_counts == 1].index)
+rare_exact = training_pairs[
+    training_pairs['label'].isin(rare_labels)
+    & training_pairs['text'].isin(unambiguous_texts)
+]
+exact_match = rare_exact.drop_duplicates('text').set_index('text')['label'].to_dict()
+
+
+def predict_hierarchical(texts, features):
+    predictions = np.full(len(texts), None, dtype=object)
+    pending = []
+
+    for row, text in enumerate(texts):
+        if text in exact_match:
+            predictions[row] = exact_match[text]
+        else:
+            pending.append(row)
+
+    if not pending:
+        return predictions
+
+    stage1_predictions = predict_stage(stage1, features[pending])
+    to_stage2 = []
+    for row, prediction in zip(pending, stage1_predictions):
+        if prediction == OTHER:
+            to_stage2.append(row)
+        else:
+            predictions[row] = prediction
+
+    if to_stage2:
+        stage2_predictions = predict_stage(stage2, features[to_stage2])
+        to_stage3 = []
+        for row, prediction in zip(to_stage2, stage2_predictions):
+            if prediction == OTHER:
+                to_stage3.append(row)
+            else:
+                predictions[row] = prediction
+
+        if to_stage3:
+            if stage3[0] is None and stage3[1] is None:
+                predictions[to_stage3] = NO_EXACT_MATCH
+            else:
+                predictions[to_stage3] = predict_stage(stage3, features[to_stage3])
+
+    predictions[pd.isna(predictions)] = NO_EXACT_MATCH
+    return predictions
+
+
+hierarchical_predictions = predict_hierarchical(
+    test_text.to_numpy(), X_test_tfidf
+)
+
+comparison = pd.DataFrame({
+    'Accuracy': [
+        accuracy_score(y_test, baseline_predictions),
+        accuracy_score(y_test, hierarchical_predictions)
+    ],
+    'Macro F1': [
+        f1_score(y_test, baseline_predictions, average='macro', zero_division=0),
+        f1_score(y_test, hierarchical_predictions, average='macro', zero_division=0)
+    ]
+}, index=['TF-IDF + Linear SVC', 'Jerárquico + coincidencia exacta'])
+
+print('Categorías por nivel (según el conjunto de entrenamiento):')
+print(f'>100 ejemplos: {len(frequent_labels)}')
+print('21-100 ejemplos:', len(middle_labels))
+print('10-20 ejemplos:', len(final_labels))
+print(f'<10 ejemplos: {len(rare_labels)}')
+print(f'Coincidencias exactas no ambiguas para categorías <10: {len(exact_match)}')
+print('\nResultados en prueba:')
+print(comparison)
+```
+
+### Aumento de datos con SMOTE y búsqueda de hiperparámetros
+
+Probamos dos extensiones por separado. Para el aumento de datos usamos un clasificador SVC plano, sin jerarquía, y aplicamos SMOTE únicamente al conjunto de entrenamiento vectorizado. Las clases minoritarias con al menos dos ejemplos se aumentan hasta aproximadamente el tamaño mediano de las clases; las clases singleton se conservan sin sintetizar porque SMOTE necesita vecinos para generar ejemplos. La evaluación se hace sobre el conjunto de prueba original, que no se sobremuestrea.
+
+Para la estrategia jerárquica usamos SVC en cada nivel y `RandomizedSearchCV` para elegir sus hiperparámetros con validación cruzada macro-F1. TF-IDF se incluye dentro de cada pipeline para que el vocabulario y los pesos IDF de cada fold se ajusten solo con su partición de entrenamiento.
+
+```{python}
+from scipy.stats import loguniform
+from imblearn.over_sampling import SMOTE
+from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.svm import SVC
+
+# SMOTE is applied only to the training matrix; the test set stays untouched.
+smote_counts = y_train.value_counts()
+eligible_counts = smote_counts[smote_counts >= 2]
+smote_target = int(eligible_counts.median()) if not eligible_counts.empty else None
+smote_strategy = {
+    label: smote_target
+    for label, count in eligible_counts.items()
+    if count < smote_target
+}
+
+if smote_strategy:
+    smallest_oversampled_class = min(smote_counts[label] for label in smote_strategy)
+    smote = SMOTE(
+        sampling_strategy=smote_strategy,
+        random_state=42,
+        k_neighbors=min(5, smallest_oversampled_class - 1)
+    )
+    X_train_smote, y_train_smote = smote.fit_resample(X_train_tfidf, y_train)
+else:
+    X_train_smote, y_train_smote = X_train_tfidf, y_train
+
+smote_classifier = SVC(
+    kernel='linear',
+    class_weight='balanced',
+    random_state=42
+)
+smote_classifier.fit(X_train_smote, y_train_smote)
+smote_predictions = smote_classifier.predict(X_test_tfidf)
+
+smote_results = pd.Series({
+    'Training rows before SMOTE': len(y_train),
+    'Training rows after SMOTE': len(y_train_smote),
+    'Classes augmented': len(smote_strategy),
+    'Target rows per augmented class': smote_target if smote_strategy else 'No classes eligible',
+    'Test Accuracy': accuracy_score(y_test, smote_predictions),
+    'Test Macro F1': f1_score(y_test, smote_predictions, average='macro', zero_division=0)
+})
+print('TF-IDF + SMOTE + SVC (clasificador plano):')
+print(smote_results)
+
+
+def make_svc_pipeline():
+    return Pipeline([
+        ('tfidf', TfidfVectorizer(ngram_range=(1, 2), min_df=1)),
+        ('svc', SVC(class_weight='balanced', random_state=42))
+    ])
+
+
+def fit_random_search_stage(texts, targets, stage_name):
+    if targets.empty:
+        return (None, NO_EXACT_MATCH), {'stage': stage_name, 'best_params': 'no training examples'}
+    if targets.nunique() == 1:
+        return (None, targets.iloc[0]), {'stage': stage_name, 'best_params': 'constant label'}
+
+    smallest_class = int(targets.value_counts().min())
+    if smallest_class < 2:
+        model = make_svc_pipeline()
+        model.fit(texts, targets)
+        return (model, None), {'stage': stage_name, 'best_params': 'search skipped: class has fewer than 2 samples'}
+
+    cv = StratifiedKFold(
+        n_splits=min(3, smallest_class),
+        shuffle=True,
+        random_state=42
+    )
+    search = RandomizedSearchCV(
+        estimator=make_svc_pipeline(),
+        param_distributions={
+            'svc__C': loguniform(1e-2, 1e2),
+            'svc__kernel': ['linear', 'rbf'],
+            'svc__gamma': ['scale', 'auto']
+        },
+        n_iter=12,
+        scoring='f1_macro',
+        cv=cv,
+        random_state=42,
+        n_jobs=-1,
+        refit=True
+    )
+    search.fit(texts, targets)
+    return (search.best_estimator_, None), {
+        'stage': stage_name,
+        'best_cv_macro_f1': search.best_score_,
+        'best_params': search.best_params_
+    }
+
+
+def predict_text_stage(stage, texts):
+    model, constant_label = stage
+    if model is None:
+        return np.full(len(texts), constant_label, dtype=object)
+    return model.predict(texts)
+
+
+# Recreate the frequency tiers using the same training-only class counts.
+search_counts = y_train.value_counts()
+search_frequent = set(search_counts[search_counts > 100].index)
+search_middle = set(search_counts[(search_counts > 20) & (search_counts <= 100)].index)
+search_final = set(search_counts[(search_counts >= 10) & (search_counts <= 20)].index)
+search_rare = set(search_counts[search_counts < 10].index)
+
+search_stage1_targets = y_train.where(y_train.isin(search_frequent), OTHER)
+search_stage1, search_stage1_result = fit_random_search_stage(
+    train_text, search_stage1_targets, 'Nivel 1: >100 vs. OTHER'
+)
+
+search_stage2_mask = ~y_train.isin(search_frequent)
+search_stage2_targets = y_train[search_stage2_mask].where(
+    y_train[search_stage2_mask].isin(search_middle), OTHER
+)
+search_stage2, search_stage2_result = fit_random_search_stage(
+    train_text[search_stage2_mask], search_stage2_targets, 'Nivel 2: 21-100 vs. OTHER'
+)
+
+search_stage3_mask = y_train.isin(search_final)
+search_stage3, search_stage3_result = fit_random_search_stage(
+    train_text[search_stage3_mask], y_train[search_stage3_mask], 'Nivel 3: 10-20'
+)
+
+# Reuse only unambiguous exact matches from rare training labels.
+search_training_pairs = pd.DataFrame({
+    'text': train_text.to_numpy(),
+    'label': y_train.to_numpy()
+})
+search_text_label_counts = search_training_pairs.groupby('text')['label'].nunique()
+search_unambiguous = set(search_text_label_counts[search_text_label_counts == 1].index)
+search_rare_exact = search_training_pairs[
+    search_training_pairs['label'].isin(search_rare)
+    & search_training_pairs['text'].isin(search_unambiguous)
+]
+search_exact_match = search_rare_exact.drop_duplicates('text').set_index('text')['label'].to_dict()
+
+
+def predict_search_hierarchy(texts):
+    predictions = np.full(len(texts), None, dtype=object)
+    pending = []
+
+    for row, text in enumerate(texts):
+        if text in search_exact_match:
+            predictions[row] = search_exact_match[text]
+        else:
+            pending.append(row)
+
+    if not pending:
+        return predictions
+
+    stage1_predictions = predict_text_stage(search_stage1, texts[pending])
+    to_stage2 = []
+    for row, prediction in zip(pending, stage1_predictions):
+        if prediction == OTHER:
+            to_stage2.append(row)
+        else:
+            predictions[row] = prediction
+
+    if not to_stage2:
+        predictions[pd.isna(predictions)] = NO_EXACT_MATCH
+        return predictions
+
+    stage2_predictions = predict_text_stage(search_stage2, texts[to_stage2])
+    to_stage3 = []
+    for row, prediction in zip(to_stage2, stage2_predictions):
+        if prediction == OTHER:
+            to_stage3.append(row)
+        else:
+            predictions[row] = prediction
+
+    if to_stage3:
+        if search_stage3[0] is None:
+            predictions[to_stage3] = NO_EXACT_MATCH
+        else:
+            predictions[to_stage3] = predict_text_stage(search_stage3, texts[to_stage3])
+
+    predictions[pd.isna(predictions)] = NO_EXACT_MATCH
+    return predictions
+
+
+search_hierarchical_predictions = predict_search_hierarchy(test_text.to_numpy())
+search_hierarchical_results = pd.Series({
+    'Test Accuracy': accuracy_score(y_test, search_hierarchical_predictions),
+    'Test Macro F1': f1_score(
+        y_test, search_hierarchical_predictions, average='macro', zero_division=0
+    )
+})
+
+print('\nBúsqueda aleatoria por nivel:')
+print(pd.DataFrame([
+    search_stage1_result,
+    search_stage2_result,
+    search_stage3_result
+]).set_index('stage'))
+print('\nJerárquico + SVC con RandomizedSearchCV:')
+print(search_hierarchical_results)
+```
+
